@@ -1,19 +1,11 @@
 {
   "config": {
     "step": {
-      "user": {
-        "menu_options": {
-          "credentials": "Email and Password",
-          "tokens": "Manual Tokens"
-        },
-        "menu_option_descriptions": {
-          "credentials": "The recommended method. The integration will sign in with your email and password to get the necessary tokens.",
-          "tokens": "For advanced users. Manually provide the login token, user ID, and auth token."
-        }
-      },
-      "tokens": {
+      "credentials": {
+        "description": "The integration will sign in with your email and password to get the necessary tokens. Your password is not saved.",
         "data": {
-          "auth_token": "Cloud API Auth Token"
+          "email": "Email",
+          "password": "Password"
         }
       }
     }

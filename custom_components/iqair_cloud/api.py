@@ -1,18 +1,25 @@
 """API client for the IQAir Cloud service."""
+import asyncio
 import base64
 import logging
+import os
 import re
 import struct
+import time
 from typing import Any
 
+import aiohttp
 import httpx
 
 from .const import (
     GRPC_API_BASE_URL,
-    WEB_API_URL,
-    WEB_API_PARAMS,
-    WEB_API_SIGNIN_URL,
-    DASHBOARD_URL,
+    APP_API_HEADERS,
+    APP_API_SIGNIN_URL,
+    APP_API_DEVICES_URL,
+    APP_API_DEVICE_URL,
+    APP_API_DEVICE_TOKEN_URL,
+    X_API_TOKEN_START,
+    X_API_TOKEN_END,
     ENDPOINT_FAN_SPEED,
     ENDPOINT_POWER,
     ENDPOINT_AUTO_MODE,
@@ -29,9 +36,45 @@ from .const import (
     FIELD_AUTO_MODE_PROFILE,
     FIELD_LOCKS,
 )
-from .exceptions import InvalidAuth
+from .exceptions import CannotConnect, InvalidAuth
 
 _LOGGER = logging.getLogger(__name__)
+
+# gRPC status codes that mean the device token was rejected
+GRPC_AUTH_ERRORS = ("7", "16")  # PERMISSION_DENIED, UNAUTHENTICATED
+
+# App API messages that mean the login token was rejected
+LOGIN_ERRORS = ("wrong_login_token", "auth_required")
+
+
+def generate_x_api_token() -> str:
+    """Generate an x-api-token with a random middle part."""
+    token = (
+        base64.b64decode(X_API_TOKEN_START)
+        + os.urandom(16)
+        + base64.b64decode(X_API_TOKEN_END)
+    )
+    return base64.b64encode(token).decode("utf-8")
+
+
+def _is_login_rejected(response: httpx.Response) -> bool:
+    """Check for a rejected login token, which the App API reports as HTTP 400."""
+    try:
+        return response.json()["data"]["message"] in LOGIN_ERRORS
+    except (LookupError, TypeError, ValueError):
+        return False
+
+
+def _get_grpc_status(response: httpx.Response) -> str | None:
+    """Get the gRPC status code, which is in either the headers or the trailers frame."""
+    if "grpc-status" in response.headers:
+        return response.headers["grpc-status"]
+    body = b"".join(
+        base64.b64decode(part)
+        for part in re.findall(r"[A-Za-z0-9+/]+=*", response.text)
+    )
+    match = re.search(rb"grpc-status:\s*(\d+)", body, re.IGNORECASE)
+    return match.group(1).decode("utf-8") if match else None
 
 
 def _decode_grpc_response(base64_string: str) -> str:
@@ -89,18 +132,64 @@ class IQAirApiClient:
         self,
         command_client: httpx.AsyncClient,
         state_client: httpx.AsyncClient,
-        user_id: str,
         serial_number: str | None,
         endpoint: str,
         device_prefix: str,
     ):
         """Initialize the API client."""
-        self._user_id = user_id
         self._command_client = command_client
         self._state_client = state_client
         self._serial_number = serial_number
         self._endpoint = endpoint
         self._device_prefix = device_prefix
+        self._device_id: str | None = None
+        self._device_token: str | None = None
+        self._device_token_expiration: float = 0
+        self._device_token_lock = asyncio.Lock()
+        self._login_rejected = False
+
+    async def _async_get_device_token(self, rejected_token: str | None = None) -> str:
+        """Get the token for controlling the device, renewing it if expired or rejected."""
+        async with self._device_token_lock:
+            if (
+                self._device_token
+                and self._device_token != rejected_token
+                and time.time() < self._device_token_expiration
+            ):
+                return self._device_token
+
+            try:
+                response = await self._state_client.post(
+                    APP_API_DEVICE_TOKEN_URL, json={"devicesID": [self._device_id]}
+                )
+                if _is_login_rejected(response):
+                    # The next state update will then ask the user to sign in again
+                    self._login_rejected = True
+                    raise InvalidAuth("The IQAir login has expired. Sign in again.")
+                response.raise_for_status()
+                token_data = response.json()["data"]["tokens"][0]
+                self._device_token = token_data["token"]
+                self._device_token_expiration = float(token_data["expirationDate"])
+            except (httpx.HTTPError, LookupError, TypeError, ValueError) as e:
+                raise CannotConnect(f"Could not get a device token: {e!r}") from e
+
+            return self._device_token
+
+    async def _post_command(self, url: str, payload: str) -> httpx.Response:
+        """Post a command, retrying once with a new device token if it was rejected."""
+        token = await self._async_get_device_token()
+        response = await self._command_client.post(
+            url, content=payload, headers={"Authorization": f"Bearer {token}"}
+        )
+        if (
+            response.status_code in (401, 403)
+            or _get_grpc_status(response) in GRPC_AUTH_ERRORS
+        ):
+            token = await self._async_get_device_token(rejected_token=token)
+            response = await self._command_client.post(
+                url, content=payload, headers={"Authorization": f"Bearer {token}"}
+            )
+        return response
 
     def _build_payload(self, field: int, value: int | None = None) -> str:
         """Build the gRPC payload."""
@@ -129,8 +218,19 @@ class IQAirApiClient:
         url = f"{GRPC_API_BASE_URL}{self._endpoint}{endpoint}"
         context_str = f" ({context})" if context else ""
         try:
-            response = await self._command_client.post(url, content=payload)
+            response = await self._post_command(url, payload)
             response.raise_for_status()
+            grpc_status = _get_grpc_status(response)
+            if grpc_status not in (None, "0"):
+                _LOGGER.error(
+                    "Command to %s failed%s. gRPC status: %s, Message: %s",
+                    url,
+                    context_str,
+                    grpc_status,
+                    response.headers.get("grpc-message")
+                    or _decode_grpc_response(response.text),
+                )
+                return None
             decoded_response = _decode_grpc_response(response.text)
             _LOGGER.debug(
                 "Command to %s successful%s. Status: %s, Version: %s\nRequest Body: %s\nResponse Body:\n%s",
@@ -252,14 +352,18 @@ class IQAirApiClient:
         return await self._send_command(ENDPOINT_LOCKS, payload)
 
     async def async_get_devices(self) -> list[dict[str, Any]]:
-        """Fetch all devices from the Web API."""
-        url = WEB_API_URL.format(user_id=self._user_id)
+        """Fetch all devices from the App API."""
+        data = await self._async_get_app_api(APP_API_DEVICES_URL)
+        return (data or {}).get("devices") or []
+
+    async def _async_get_app_api(self, url: str) -> dict[str, Any] | None:
+        """Fetch the 'data' part of an App API response."""
         try:
-            response = await self._state_client.get(url, params=WEB_API_PARAMS)
+            response = await self._state_client.get(url)
             response.raise_for_status()
-            return response.json()
+            return response.json().get("data")
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
+            if e.response.status_code == 401 or _is_login_rejected(e.response):
                 _LOGGER.error(
                     "Authentication error fetching devices. Your login token may have expired. Please re-authenticate the integration."
                 )
@@ -268,72 +372,56 @@ class IQAirApiClient:
             raise
         except (httpx.RequestError, ValueError) as e:
             _LOGGER.error("Error fetching devices from %s: %s", url, e)
-            return []
+            return None
 
-    async def async_get_device_state(self, device_id: str) -> dict[str, Any] | None:
+    async def async_get_device_state(self, share_code: str) -> dict[str, Any] | None:
         """Fetch state for a specific device."""
+        if self._login_rejected:
+            raise InvalidAuth
         try:
-            devices = await self.async_get_devices()
-            return next(
-                (device for device in devices if device.get("id") == device_id), None
+            device = await self._async_get_app_api(
+                APP_API_DEVICE_URL.format(share_code=share_code)
             )
         except httpx.HTTPStatusError:
             return None
-
-
-async def async_get_cloud_api_auth_token(
-    session: httpx.AsyncClient,
-) -> str | None:
-    """Fetch the hardcoded cloudApiAuthToken from the dashboard's JS."""
-    try:
-        # 1. Fetch the dashboard HTML
-        response = await session.get(DASHBOARD_URL)
-        response.raise_for_status()
-        html_content = await response.text()
-
-        # 2. Find the main JS file URL
-        match = re.search(r'src="(main\.[a-f0-9]+\.js)"', html_content)
-        if not match:
-            _LOGGER.error("Could not find main JS file in dashboard HTML.")
-            return None
-        js_filename = match.group(1)
-        js_url = f"{DASHBOARD_URL}{js_filename}"
-
-        # 3. Fetch the JS file content
-        response = await session.get(js_url)
-        response.raise_for_status()
-        js_content = await response.text()
-
-        # 4. Extract the auth token
-        match = re.search(r'cloudApiAuthToken:"(Bearer [^"]+)"', js_content)
-        if not match:
-            _LOGGER.error("Could not find cloudApiAuthToken in JS file.")
+        if not device:
             return None
 
-        # Return only the token part, without "Bearer "
-        return match.group(1).replace("Bearer ", "")
+        self._device_id = device.get("id")
+        self._serial_number = self._serial_number or device.get("serialNumber")
 
-    except httpx.RequestError as e:
-        _LOGGER.error("Error fetching IQAir dashboard/JS for auth token: %s", e)
-        return None
+        # The App API gives the speed as a level, so look up its percentage
+        remote = device.get("remote") or {}
+        speed_level = remote.get("speedLevel")
+        man_speed_table = remote.get("manSpeedTable") or []
+        if (
+            remote.get("speedPercent") is None
+            and speed_level
+            and speed_level <= len(man_speed_table)
+        ):
+            remote["speedPercent"] = man_speed_table[speed_level - 1]
+
+        return device
 
 
 async def async_signin(
-    session: httpx.AsyncClient, email: str, password: str
+    session: aiohttp.ClientSession, email: str, password: str, x_api_token: str
 ) -> dict[str, Any] | None:
-    """Sign in to get user ID and login token."""
+    """Sign in to get the login token."""
     try:
         response = await session.post(
-            WEB_API_SIGNIN_URL, json={"email": email, "password": password}
+            APP_API_SIGNIN_URL,
+            json={"email": email, "password": password},
+            headers={**APP_API_HEADERS, "x-api-token": x_api_token},
         )
         response.raise_for_status()
-        return await response.json()
-    except httpx.HTTPStatusError as e:
-        if e.response.status_code == 400:  # Typically invalid credentials
+        return (await response.json())["data"]
+    except aiohttp.ClientResponseError as e:
+        if e.status in (400, 401):  # Typically invalid credentials
             _LOGGER.error("Sign-in failed: Invalid email or password.")
         else:
-            _LOGGER.error("Sign-in failed with status %s", e.response.status_code)
+            _LOGGER.error("Sign-in failed with status %s", e.status)
         return None
-    except (httpx.RequestError, ValueError) as e:
+    except (aiohttp.ClientError, LookupError, ValueError) as e:
         _LOGGER.error("Error during sign-in: %s", e)
         return None

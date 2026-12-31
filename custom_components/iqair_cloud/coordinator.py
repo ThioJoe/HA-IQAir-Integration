@@ -17,10 +17,10 @@ _LOGGER = logging.getLogger(__name__)
 class IQAirDataUpdateCoordinator(DataUpdateCoordinator):
     """Class to manage fetching IQAir data."""
 
-    def __init__(self, hass: HomeAssistant, api: IQAirApiClient, device_id: str):
+    def __init__(self, hass: HomeAssistant, api: IQAirApiClient, share_code: str):
         """Initialize."""
         self.api = api
-        self.device_id = device_id
+        self.share_code = share_code
         super().__init__(
             hass,
             logger=_LOGGER,
@@ -31,7 +31,7 @@ class IQAirDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> dict[str, Any]:
         """Update data via library."""
         try:
-            data = await self.api.async_get_device_state(self.device_id)
+            data = await self.api.async_get_device_state(self.share_code)
             if not data:
                 raise UpdateFailed("Device not found or API error")
             _LOGGER.debug("Full 'remote' data: %s", data.get("remote"))

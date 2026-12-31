@@ -8,19 +8,21 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import IQAirApiClient
 from .const import (
     DOMAIN,
     CONF_LOGIN_TOKEN,
-    CONF_USER_ID,
-    CONF_AUTH_TOKEN,
+    CONF_X_API_TOKEN,
+    CONF_SHARE_CODE,
     CONF_SERIAL_NUMBER,
     CONF_API_ENDPOINT,
     CONF_DEVICE_PREFIX,
     DEFAULT_API_ENDPOINT,
     DEFAULT_DEVICE_PREFIX,
+    APP_API_HEADERS,
     GRPC_API_HEADERS,
 )
 from .coordinator import IQAirDataUpdateCoordinator
@@ -37,9 +39,11 @@ PLATFORMS: list[Platform] = [
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up IQAir Cloud from a config entry."""
     hass.data.setdefault(DOMAIN, {})
+    if CONF_X_API_TOKEN not in entry.data:
+        raise ConfigEntryAuthFailed("Sign in again to switch to the IQAir app API")
     login_token = entry.data[CONF_LOGIN_TOKEN]
-    user_id = entry.data[CONF_USER_ID]
-    auth_token = entry.data[CONF_AUTH_TOKEN]
+    x_api_token = entry.data[CONF_X_API_TOKEN]
+    share_code = entry.data[CONF_SHARE_CODE]
     serial_number = entry.data[CONF_SERIAL_NUMBER]
 
     # Retrieve options or defaults
@@ -50,9 +54,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """Create the httpx clients in a thread-safe way."""
         command_client = httpx.AsyncClient(
             http2=True,
-            headers={**GRPC_API_HEADERS, "Authorization": f"Bearer {auth_token}"},
+            headers=GRPC_API_HEADERS,
         )
-        state_client = httpx.AsyncClient(headers={"x-login-token": login_token})
+        state_client = httpx.AsyncClient(
+            headers={
+                **APP_API_HEADERS,
+                "x-api-token": x_api_token,
+                "x-login-token": login_token,
+            }
+        )
         return command_client, state_client
 
     command_client, state_client = await hass.async_add_executor_job(_create_clients)
@@ -60,14 +70,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     api_client = IQAirApiClient(
         command_client=command_client,
         state_client=state_client,
-        user_id=user_id,
         serial_number=serial_number,
         endpoint=api_endpoint,
         device_prefix=device_prefix,
     )
 
     coordinator = IQAirDataUpdateCoordinator(
-        hass, api=api_client, device_id=entry.data["device_id"]
+        hass, api=api_client, share_code=share_code
     )
 
     hass.data[DOMAIN][entry.entry_id] = {

@@ -9,8 +9,8 @@ SCAN_INTERVAL = timedelta(seconds=30)
 CONF_EMAIL: Final = "email"
 CONF_PASSWORD: Final = "password"
 CONF_LOGIN_TOKEN: Final = "login_token"
-CONF_USER_ID: Final = "user_id"
-CONF_AUTH_TOKEN: Final = "auth_token"
+CONF_X_API_TOKEN: Final = "x_api_token"
+CONF_SHARE_CODE: Final = "share_code"
 CONF_DEVICE_ID: Final = "device_id"
 CONF_SERIAL_NUMBER: Final = "serial_number"
 CONF_API_ENDPOINT: Final = "api_endpoint"
@@ -32,17 +32,27 @@ GRPC_API_HEADERS: Final = {
     "Accept": "application/grpc-web-text",
 }
 
-# --- Web API Details ---
-DASHBOARD_URL: Final = "https://dashboard.iqair.com/"
-WEB_API_SIGNIN_URL: Final = "https://website-api.airvisual.com/v2/auth/signin/by/email"
-WEB_API_URL: Final = "https://website-api.airvisual.com/v2/users/{user_id}/devices"
-WEB_API_PARAMS: Final = {
-    "page": "1",
-    "perPage": "15",
-    "units.system": "imperial",
-    "AQI": "US",
-    "language": "en",
+# --- App API Details ---
+APP_API_BASE_URL: Final = "https://app-api.airvisual.com/api/v5"
+APP_API_SIGNIN_URL: Final = f"{APP_API_BASE_URL}/auth/signin/email"
+APP_API_DEVICES_URL: Final = f"{APP_API_BASE_URL}/user/devices"
+APP_API_DEVICE_TOKEN_URL: Final = f"{APP_API_BASE_URL}/user/devices/token"
+APP_API_DEVICE_URL: Final = APP_API_BASE_URL + "/devices/purifier/{share_code}"
+APP_API_HEADERS: Final = {
+    "x-app-version": "7.6.0.8.3",
+    "x-app-package": "global-store-prod",
+    "x-device-platform": "iOS",
+    "x-units-temperature": "fahrenheit",
+    "x-units-distance": "miles",
+    "x-units-pressure": "hg",
+    "x-aqi-index": "us",
+    "x-user-lang": "en-US",
 }
+
+# --- x-api-token Generation ---
+# Base64 of the token's fixed first 16 and last 32 bytes. The 16 bytes between them are random.
+X_API_TOKEN_START: Final = "Hu/FAo/FejEFaG2utqqqWQ=="
+X_API_TOKEN_END: Final = "H6BXjYw1Q2mQ0cHQFb1KLO34EQaTtb9doykF7BMMNCk="
 
 # --- API Endpoints ---
 ENDPOINT_FAN_SPEED: Final = "/SetFanSpeed"
@@ -56,7 +66,7 @@ ENDPOINT_LOCKS: Final = "/SetDefaultLocks"
 # --- gRPC Payload Fields ---
 FIELD_POWER: Final = 0x10
 FIELD_FAN_SPEED: Final = 0x18
-FIELD_FAN_SPEED_PERCENT: Final = 0x1A  # Assumed field for percentage control. Probably need to change this but would need a device to see what it is.
+FIELD_FAN_SPEED_PERCENT: Final = 0x10
 FIELD_LIGHT_INDICATOR: Final = 0x10
 FIELD_LIGHT_LEVEL: Final = 0x10
 FIELD_AUTO_MODE: Final = 0x10
