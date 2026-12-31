@@ -32,6 +32,8 @@ from .exceptions import CannotConnect, InvalidAuth, NoDevicesFound
 
 _LOGGER = logging.getLogger(__name__)
 
+OTHER_ACCOUNT = "other_account"
+
 
 async def create_state_client(
     hass: HomeAssistant, login_token: str, x_api_token: str
@@ -76,10 +78,24 @@ async def validate_connection(
     finally:
         await state_client.aclose()
 
+    # The account can also have air quality monitors, which can't be controlled
+    devices = [dev for dev in devices if dev.get("type", "purifier") == "purifier"]
     if not devices:
         raise NoDevicesFound
 
     return devices
+
+
+def is_same_device(entry: config_entries.ConfigEntry, device: dict[str, Any]) -> bool:
+    """Check whether an entry is for this device."""
+    if entry.data.get(CONF_DEVICE_ID) == device["id"]:
+        return True
+    # Entries from older versions got their device ID from a different API
+    entry_serial = entry.data.get(CONF_SERIAL_NUMBER)
+    device_serial = device.get("serialNumber")
+    if not entry_serial or not device_serial:
+        return False
+    return entry_serial.split("_")[-1].lower() == device_serial.split("_")[-1].lower()
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -88,6 +104,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
     _user_input: dict[str, Any] = {}
     _devices: list[dict[str, Any]] = []
+    _using_saved_login = False
 
     @staticmethod
     @callback
@@ -101,7 +118,51 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Handle the initial step."""
+        if await self._async_use_saved_login():
+            return await self.async_step_select_device()
         return await self.async_step_credentials()
+
+    async def _async_use_saved_login(self) -> bool:
+        """Try the logins of existing entries, to add another device without signing in."""
+        entries = self._async_current_entries()
+        for entry in entries:
+            if CONF_X_API_TOKEN not in entry.data:
+                continue
+            login = {key: entry.data[key] for key in (CONF_X_API_TOKEN, CONF_LOGIN_TOKEN)}
+            try:
+                devices = await validate_connection(
+                    self.hass, login[CONF_LOGIN_TOKEN], login[CONF_X_API_TOKEN]
+                )
+            except (CannotConnect, InvalidAuth, NoDevicesFound):
+                continue
+            self._devices = [
+                device
+                for device in devices
+                if not any(is_same_device(other, device) for other in entries)
+            ]
+            if self._devices:
+                self._user_input = login
+                self._using_saved_login = True
+                return True
+        return False
+
+    def _share_login(self) -> None:
+        """Save the new login to every entry whose device is on the account."""
+        for entry in self._async_current_entries():
+            device = next((dev for dev in self._devices if is_same_device(entry, dev)), None)
+            if device is None:
+                continue
+            changed = self.hass.config_entries.async_update_entry(
+                entry,
+                data={
+                    **entry.data,
+                    **self._user_input,
+                    CONF_SHARE_CODE: device.get("sharingCode") or device["id"],
+                },
+            )
+            # Loaded entries already reload when they are changed
+            if not changed or entry.state is not config_entries.ConfigEntryState.LOADED:
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
 
     async def async_step_credentials(
         self, user_input: dict[str, Any] | None = None
@@ -129,6 +190,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         self._user_input[CONF_LOGIN_TOKEN],
                         self._user_input[CONF_X_API_TOKEN],
                     )
+                    self._share_login()
+                    if self.source == config_entries.SOURCE_REAUTH and any(
+                        is_same_device(self._get_reauth_entry(), device)
+                        for device in self._devices
+                    ):
+                        return self.async_abort(reason="reauth_successful")
                     return await self.async_step_select_device()
                 except CannotConnect:
                     errors["base"] = "cannot_connect"
@@ -156,6 +223,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle the device selection step."""
         if user_input is not None:
             device_id = user_input[CONF_DEVICE_ID]
+            if device_id == OTHER_ACCOUNT:
+                self._user_input = {}
+                self._using_saved_login = False
+                return await self.async_step_credentials()
             device = next(dev for dev in self._devices if dev["id"] == device_id)
             device_name = device["name"]
             serial_number = device.get("serialNumber")
@@ -170,6 +241,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data={
                         **existing_entry.data,
                         **self._user_input,
+                        CONF_SERIAL_NUMBER: serial_number
+                        or existing_entry.data.get(CONF_SERIAL_NUMBER),
                         CONF_SHARE_CODE: share_code,
                     },
                 )
@@ -189,6 +262,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_create_entry(title=device_name, data=data)
 
         device_options = {dev["id"]: dev["name"] for dev in self._devices}
+        if self._using_saved_login:
+            device_options[OTHER_ACCOUNT] = "Use a different IQAir account"
         return self.async_show_form(
             step_id="select_device",
             data_schema=vol.Schema({vol.Required(CONF_DEVICE_ID): vol.In(device_options)}),
@@ -198,7 +273,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle re-authentication."""
         if CONF_X_API_TOKEN in entry_data:
             self._user_input = {CONF_X_API_TOKEN: entry_data[CONF_X_API_TOKEN]}
-        return await self.async_step_user(entry_data)
+        return await self.async_step_credentials()
 
 
 class IQAirOptionsFlowHandler(config_entries.OptionsFlow):

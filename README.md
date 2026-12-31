@@ -41,6 +41,7 @@ NOTES:
 3.  Search for "IQAir Cloud" and select it.
 4.  Enter the email and password for your IQAir account. They are only used to sign in and are not saved.
 5.  The integration will discover your devices. Select the device you wish to add.
+6.  To add another device from the same account, add the integration again. It uses the saved login, so you don't need to enter your password again.
 
 If you are updating from version 1.1.2 or older, Home Assistant will ask you to sign in again, because the integration now uses the same API as the IQAir mobile app.
 
