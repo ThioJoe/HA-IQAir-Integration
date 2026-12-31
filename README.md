@@ -19,6 +19,7 @@ NOTES:
 - **Select Entities**:
     - Choose the Smart Mode Profile (e.g., Quiet, Balanced, Max).
     - Adjust the Display Brightness level.
+- **Identify (Blink) Button**: Makes the light on the device blink for about 10 seconds. It's on the device's page under "Diagnostic".
 - **Sensors**:
     - Remaining life of each filter, with the estimated days left as an attribute.
     - PM2.5 and US Air Quality Index, for devices with a particle sensor.

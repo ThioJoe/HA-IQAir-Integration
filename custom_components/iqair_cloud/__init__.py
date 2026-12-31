@@ -33,6 +33,7 @@ from .coordinator import IQAirDataUpdateCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
+    Platform.BUTTON,
     Platform.FAN,
     Platform.SWITCH,
     Platform.SELECT,

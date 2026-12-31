@@ -45,6 +45,11 @@ APP_API_SIGNIN_URL: Final = f"{APP_API_BASE_URL}/auth/signin/email"
 APP_API_DEVICES_URL: Final = f"{APP_API_BASE_URL}/user/devices"
 APP_API_DEVICE_TOKEN_URL: Final = f"{APP_API_BASE_URL}/user/devices/token"
 APP_API_DEVICE_URL: Final = APP_API_BASE_URL + "/devices/purifier/{share_code}"
+APP_API_IDENTIFY_URL: Final = (
+    APP_API_BASE_URL + "/devices/purifier/{model}/{share_code}/blink"
+)
+IDENTIFY_BLINKS: Final = 20  # The same as the app, which takes about 10 seconds
+IDENTIFY_TIMEOUT: Final = 30
 APP_API_HEADERS: Final = {
     "x-app-version": "7.6.0.8.3",
     "x-app-package": "global-store-prod",

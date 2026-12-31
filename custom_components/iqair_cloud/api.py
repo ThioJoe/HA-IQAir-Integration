@@ -20,6 +20,9 @@ from .const import (
     APP_API_DEVICES_URL,
     APP_API_DEVICE_URL,
     APP_API_DEVICE_TOKEN_URL,
+    APP_API_IDENTIFY_URL,
+    IDENTIFY_BLINKS,
+    IDENTIFY_TIMEOUT,
     X_API_TOKEN_START,
     X_API_TOKEN_END,
     ENDPOINT_FAN_SPEED,
@@ -205,6 +208,13 @@ class IQAirApiClient:
         self._device_token_lock = asyncio.Lock()
         self._login_rejected = False
 
+    def _check_login(self, response: httpx.Response) -> None:
+        """Raise an error if the login was rejected."""
+        if _is_login_rejected(response):
+            # The next state update will then ask the user to sign in again
+            self._login_rejected = True
+            raise InvalidAuth("The IQAir login has expired. Sign in again.")
+
     async def _async_get_device_token(self, rejected_token: str | None = None) -> str:
         """Get the token for controlling the device, renewing it if expired or rejected."""
         async with self._device_token_lock:
@@ -219,10 +229,7 @@ class IQAirApiClient:
                 response = await self._state_client.post(
                     APP_API_DEVICE_TOKEN_URL, json={"devicesID": [self._device_id]}
                 )
-                if _is_login_rejected(response):
-                    # The next state update will then ask the user to sign in again
-                    self._login_rejected = True
-                    raise InvalidAuth("The IQAir login has expired. Sign in again.")
+                self._check_login(response)
                 response.raise_for_status()
                 token_data = response.json()["data"]["tokens"][0]
                 self._device_token = token_data["token"]
@@ -451,6 +458,19 @@ class IQAirApiClient:
         set_speed_percent(device.get("remote") or {})
 
         return device
+
+    async def async_identify(self, share_code: str, model: str) -> None:
+        """Make the device's light blink."""
+        try:
+            response = await self._state_client.patch(
+                APP_API_IDENTIFY_URL.format(model=model.lower(), share_code=share_code),
+                params={"blinkNumber": IDENTIFY_BLINKS},
+                timeout=IDENTIFY_TIMEOUT,
+            )
+            self._check_login(response)
+            response.raise_for_status()
+        except httpx.HTTPError as e:
+            raise CannotConnect(f"Could not make the device blink: {e!r}") from e
 
     @property
     def supports_live_updates(self) -> bool:
