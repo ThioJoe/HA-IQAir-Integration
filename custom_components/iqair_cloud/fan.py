@@ -58,7 +58,11 @@ class IQAirFan(FanEntity):
             "manufacturer": "IQAir",
             "model": self.coordinator.data.get("modelLabel"),
         }
-        self._is_percentage_control = self.coordinator.data.get("featureSet", {}).get(
+
+    @property
+    def _is_percentage_control(self) -> bool:
+        """Return whether the speed is set by percentage instead of by level."""
+        return (self.coordinator.data.get("featureSet") or {}).get(
             "isFanSpeedControlInPercent", False
         )
 

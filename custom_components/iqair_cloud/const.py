@@ -4,6 +4,7 @@ from datetime import timedelta
 
 DOMAIN: Final = "iqair_cloud"
 SCAN_INTERVAL = timedelta(seconds=30)
+LIVE_SCAN_INTERVAL = timedelta(minutes=5)  # Used while receiving live updates
 
 # --- Configuration Keys ---
 CONF_EMAIL: Final = "email"
@@ -30,6 +31,12 @@ GRPC_API_HEADERS: Final = {
     "Content-Type": "application/grpc-web-text",
     "X-User-Agent": "grpc-web-javascript/0.1",
     "Accept": "application/grpc-web-text",
+}
+GRPC_LISTEN_HEADERS: Final = {
+    **GRPC_API_HEADERS,
+    "Content-Type": "application/grpc-web+proto",
+    "Accept": "application/grpc-web+proto",
+    "Accept-Encoding": "identity",
 }
 
 # --- App API Details ---
@@ -62,6 +69,7 @@ ENDPOINT_LIGHT_LEVEL: Final = "/SetLightLevel"
 ENDPOINT_AUTO_MODE: Final = "/SetAutoMode"
 ENDPOINT_AUTO_MODE_PROFILE: Final = "/SetAutoModeProfile"
 ENDPOINT_LOCKS: Final = "/SetDefaultLocks"
+ENDPOINT_LISTEN_EVENTS: Final = "/ListenEvents"
 
 # --- gRPC Payload Fields ---
 FIELD_POWER: Final = 0x10
@@ -72,6 +80,40 @@ FIELD_LIGHT_LEVEL: Final = 0x10
 FIELD_AUTO_MODE: Final = 0x10
 FIELD_AUTO_MODE_PROFILE: Final = 0x10
 FIELD_LOCKS: Final = 0x10
+
+# --- Live Updates (ListenEvents) ---
+LISTEN_IDLE_TIMEOUT: Final = 300  # Seconds without any data before reconnecting
+LISTEN_RETRY_MIN: Final = 5
+LISTEN_RETRY_MAX: Final = 300
+LISTEN_STABLE_TIME: Final = 60  # Connections shorter than this count as failed
+EVENT_COMMAND_STATUS: Final = 1
+EVENT_COMMAND_FAILED: Final = 2
+# Field number of each event, and the name the App API uses for the same value
+EVENT_FIELDS: Final = {
+    API_SERVICE_UI2: {
+        2: "powerMode",
+        3: "fanSpeed",
+        6: "lightIndicatorEnabled",
+        8: "autoModeEnabled",
+        9: "autoModeProfile",
+        13: "lightLevel",
+        16: "isLocksEnabled",
+        17: "featureSet",
+    },
+    API_SERVICE_KLR: {
+        2: "powerMode",
+        3: "fanSpeed",
+        6: "lightIndicatorEnabled",
+        8: "autoModeEnabled",
+        9: "autoModeProfile",
+        13: "lightLevel",
+        16: "isLocksEnabled",
+        19: "featureSet",
+    },
+}
+EVENT_FAN_SPEED_PERCENT: Final = 1
+EVENT_FAN_SPEED_LEVEL: Final = 2
+EVENT_FEATURE_SPEED_IN_PERCENT: Final = 9
 
 # --- Mappings ---
 LIGHT_LEVEL_MAP: Final = {1: "Low", 2: "Medium", 3: "High"}

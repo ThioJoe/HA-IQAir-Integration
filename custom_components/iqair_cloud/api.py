@@ -6,6 +6,7 @@ import os
 import re
 import struct
 import time
+from collections.abc import Callable
 from typing import Any
 
 import aiohttp
@@ -27,6 +28,13 @@ from .const import (
     ENDPOINT_LIGHT_INDICATOR,
     ENDPOINT_LIGHT_LEVEL,
     ENDPOINT_LOCKS,
+    ENDPOINT_LISTEN_EVENTS,
+    EVENT_COMMAND_FAILED,
+    EVENT_COMMAND_STATUS,
+    EVENT_FAN_SPEED_LEVEL,
+    EVENT_FAN_SPEED_PERCENT,
+    EVENT_FEATURE_SPEED_IN_PERCENT,
+    EVENT_FIELDS,
     FIELD_POWER,
     FIELD_FAN_SPEED,
     FIELD_FAN_SPEED_PERCENT,
@@ -75,6 +83,51 @@ def _get_grpc_status(response: httpx.Response) -> str | None:
     )
     match = re.search(rb"grpc-status:\s*(\d+)", body, re.IGNORECASE)
     return match.group(1).decode("utf-8") if match else None
+
+
+def _decode_protobuf(data: bytes) -> dict[int, Any]:
+    """Decode a protobuf message into its field numbers and raw values."""
+    fields: dict[int, Any] = {}
+    position = 0
+
+    def read_varint() -> int:
+        nonlocal position
+        value = shift = 0
+        while True:
+            byte = data[position]
+            position += 1
+            value |= (byte & 0x7F) << shift
+            if byte < 0x80:
+                return value
+            shift += 7
+
+    while position < len(data):
+        field, wire_type = divmod(read_varint(), 8)
+        if wire_type == 0:
+            fields[field] = read_varint()
+            continue
+        if wire_type == 2:
+            length = read_varint()
+        elif wire_type in (1, 5):
+            length = 8 if wire_type == 1 else 4
+        else:
+            raise ValueError(f"Unknown protobuf wire type {wire_type}")
+        fields[field] = data[position : position + length]
+        position += length
+
+    return fields
+
+
+def set_speed_percent(remote: dict[str, Any]) -> None:
+    """Look up the speed percentage, if only the speed level is known."""
+    speed_level = remote.get("speedLevel")
+    man_speed_table = remote.get("manSpeedTable") or []
+    if (
+        not remote.get("speedPercent")
+        and speed_level
+        and speed_level <= len(man_speed_table)
+    ):
+        remote["speedPercent"] = man_speed_table[speed_level - 1]
 
 
 def _decode_grpc_response(base64_string: str) -> str:
@@ -132,6 +185,7 @@ class IQAirApiClient:
         self,
         command_client: httpx.AsyncClient,
         state_client: httpx.AsyncClient,
+        listen_client: httpx.AsyncClient,
         serial_number: str | None,
         endpoint: str,
         device_prefix: str,
@@ -139,6 +193,7 @@ class IQAirApiClient:
         """Initialize the API client."""
         self._command_client = command_client
         self._state_client = state_client
+        self._listen_client = listen_client
         self._serial_number = serial_number
         self._endpoint = endpoint
         self._device_prefix = device_prefix
@@ -391,17 +446,89 @@ class IQAirApiClient:
         self._serial_number = self._serial_number or device.get("serialNumber")
 
         # The App API gives the speed as a level, so look up its percentage
-        remote = device.get("remote") or {}
-        speed_level = remote.get("speedLevel")
-        man_speed_table = remote.get("manSpeedTable") or []
-        if (
-            remote.get("speedPercent") is None
-            and speed_level
-            and speed_level <= len(man_speed_table)
-        ):
-            remote["speedPercent"] = man_speed_table[speed_level - 1]
+        set_speed_percent(device.get("remote") or {})
 
         return device
+
+    @property
+    def supports_live_updates(self) -> bool:
+        """Return whether the events of the device's API service are known."""
+        return self._endpoint in EVENT_FIELDS
+
+    async def async_listen_events(
+        self, on_state: Callable[[dict[str, dict[str, Any]]], None]
+    ) -> None:
+        """Pass on state changes as they happen, until the connection or token ends."""
+        token = await self._async_get_device_token()
+        url = f"{GRPC_API_BASE_URL}{self._endpoint}{ENDPOINT_LISTEN_EVENTS}"
+        payload = base64.b64decode(self._build_payload(0))  # Only the serial number
+
+        def check_status(status: str | None) -> None:
+            if status in GRPC_AUTH_ERRORS:
+                self._device_token = None  # Get a new one for the next attempt
+            if status not in (None, "0"):
+                raise CannotConnect(f"Live updates ended with gRPC status {status}")
+
+        try:
+            async with (
+                asyncio.timeout(max(0, self._device_token_expiration - time.time())),
+                self._listen_client.stream(
+                    "POST",
+                    url,
+                    content=payload,
+                    headers={"Authorization": f"Bearer {token}"},
+                ) as response,
+            ):
+                if response.status_code in (401, 403):
+                    self._device_token = None
+                response.raise_for_status()
+                check_status(response.headers.get("grpc-status"))
+
+                buffer = b""
+                async for chunk in response.aiter_bytes():
+                    buffer += chunk
+                    while len(buffer) >= 5:
+                        end = 5 + struct.unpack(">I", buffer[1:5])[0]
+                        if len(buffer) < end:
+                            break
+                        frame_type, message, buffer = buffer[0], buffer[5:end], buffer[end:]
+                        if frame_type == 0x00:  # DATA Frame
+                            on_state(self._parse_event(message))
+                        elif match := re.search(rb"grpc-status:\s*(\d+)", message, re.IGNORECASE):
+                            check_status(match.group(1).decode("utf-8"))
+        except (TimeoutError, httpx.ReadTimeout):
+            return  # The token expired or the connection went quiet
+        except httpx.HTTPError as e:
+            raise CannotConnect(f"Live updates failed: {e!r}") from e
+
+    def _parse_event(self, message: bytes) -> dict[str, dict[str, Any]]:
+        """Convert an event to the same format as the App API's device state."""
+        remote: dict[str, Any] = {}
+        feature_set: dict[str, Any] = {}
+        try:
+            fields = _decode_protobuf(message)
+            if fields.get(EVENT_COMMAND_STATUS) == EVENT_COMMAND_FAILED:
+                return {}
+            for field, key in EVENT_FIELDS[self._endpoint].items():
+                if field not in fields:
+                    continue
+                # Protobuf leaves out values that are 0 or false
+                event = _decode_protobuf(fields[field])
+                if key == "fanSpeed":
+                    remote["speedPercent"] = event.get(EVENT_FAN_SPEED_PERCENT, 0)
+                    remote["speedLevel"] = event.get(EVENT_FAN_SPEED_LEVEL, 0)
+                elif key == "featureSet":
+                    feature_set["isFanSpeedControlInPercent"] = bool(
+                        event.get(EVENT_FEATURE_SPEED_IN_PERCENT)
+                    )
+                elif key.endswith("Enabled"):
+                    remote[key] = bool(event.get(1))
+                else:
+                    remote[key] = event.get(1, 0)
+        except (IndexError, TypeError, ValueError) as e:
+            _LOGGER.debug("Could not read event %s: %r", message.hex(), e)
+            return {}
+        return {"remote": remote, "featureSet": feature_set}
 
 
 async def async_signin(

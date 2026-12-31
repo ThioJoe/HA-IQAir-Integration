@@ -1,5 +1,6 @@
 """The IQAir Cloud integration."""
 from __future__ import annotations
+import asyncio
 from typing import Any
 
 import httpx
@@ -24,6 +25,8 @@ from .const import (
     DEFAULT_DEVICE_PREFIX,
     APP_API_HEADERS,
     GRPC_API_HEADERS,
+    GRPC_LISTEN_HEADERS,
+    LISTEN_IDLE_TIMEOUT,
 )
 from .coordinator import IQAirDataUpdateCoordinator
 
@@ -50,7 +53,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     api_endpoint = entry.options.get(CONF_API_ENDPOINT, DEFAULT_API_ENDPOINT)
     device_prefix = entry.options.get(CONF_DEVICE_PREFIX, DEFAULT_DEVICE_PREFIX)
 
-    def _create_clients() -> tuple[httpx.AsyncClient, httpx.AsyncClient]:
+    def _create_clients() -> tuple[
+        httpx.AsyncClient, httpx.AsyncClient, httpx.AsyncClient
+    ]:
         """Create the httpx clients in a thread-safe way."""
         command_client = httpx.AsyncClient(
             http2=True,
@@ -63,13 +68,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "x-login-token": login_token,
             }
         )
-        return command_client, state_client
+        listen_client = httpx.AsyncClient(
+            http2=True,
+            headers=GRPC_LISTEN_HEADERS,
+            timeout=httpx.Timeout(10, read=LISTEN_IDLE_TIMEOUT),
+        )
+        return command_client, state_client, listen_client
 
-    command_client, state_client = await hass.async_add_executor_job(_create_clients)
+    command_client, state_client, listen_client = await hass.async_add_executor_job(
+        _create_clients
+    )
 
     api_client = IQAirApiClient(
         command_client=command_client,
         state_client=state_client,
+        listen_client=listen_client,
         serial_number=serial_number,
         endpoint=api_endpoint,
         device_prefix=device_prefix,
@@ -90,8 +103,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.add_update_listener(update_listener)
 
+    listen_task = entry.async_create_background_task(
+        hass, coordinator.async_listen(), "iqair_cloud_listen"
+    )
+
     async def async_close_clients() -> None:
         """Close the httpx clients."""
+        listen_task.cancel()
+        await asyncio.wait([listen_task])
+        await listen_client.aclose()
         await command_client.aclose()
         await state_client.aclose()
 

@@ -59,6 +59,7 @@ async def validate_connection(
     api_client = IQAirApiClient(
         command_client=None,  # Not needed for validation
         state_client=state_client,
+        listen_client=None,  # Not needed for validation
         serial_number=None,
         endpoint=DEFAULT_API_ENDPOINT,
         device_prefix=DEFAULT_DEVICE_PREFIX,

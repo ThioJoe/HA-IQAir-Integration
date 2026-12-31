@@ -10,6 +10,7 @@ NOTES:
 
 ## Features
 
+- **Live Updates**: Changes made on the device or in the IQAir app show up right away.
 - **Fan Control**: Turn the device on/off and set the fan speed.
 - **Switch Entities**:
     - Toggle Smart Mode (Auto Mode).
