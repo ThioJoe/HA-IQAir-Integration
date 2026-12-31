@@ -73,9 +73,15 @@ class IQAirDataUpdateCoordinator(DataUpdateCoordinator):
         """Apply a live update."""
         _LOGGER.debug("Live update: %s", state)
         self.update_interval = LIVE_SCAN_INTERVAL
-        for key, values in state.items():
-            self._live_state[key].update(values)
+        for key, values in self._live_state.items():
+            values.update(state.get(key, {}))
         new_data = self._with_live_state(self.data)
+        if measurement := state.get("currentMeasurement"):
+            # Not kept as live state, since fetched measurements are just as recent
+            new_data["currentMeasurement"] = {
+                **(new_data.get("currentMeasurement") or {}),
+                **measurement,
+            }
         if new_data != self.data or not self.last_update_success:
             self.async_set_updated_data(new_data)
 

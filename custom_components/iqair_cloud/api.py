@@ -1,6 +1,7 @@
 """API client for the IQAir Cloud service."""
 import asyncio
 import base64
+import json
 import logging
 import os
 import re
@@ -29,6 +30,7 @@ from .const import (
     ENDPOINT_LIGHT_LEVEL,
     ENDPOINT_LOCKS,
     ENDPOINT_LISTEN_EVENTS,
+    EVENT_AIR_QUALITY_JSON,
     EVENT_COMMAND_FAILED,
     EVENT_COMMAND_STATUS,
     EVENT_FAN_SPEED_LEVEL,
@@ -505,6 +507,7 @@ class IQAirApiClient:
         """Convert an event to the same format as the App API's device state."""
         remote: dict[str, Any] = {}
         feature_set: dict[str, Any] = {}
+        measurement: dict[str, Any] = {}
         try:
             fields = _decode_protobuf(message)
             if fields.get(EVENT_COMMAND_STATUS) == EVENT_COMMAND_FAILED:
@@ -521,6 +524,10 @@ class IQAirApiClient:
                     feature_set["isFanSpeedControlInPercent"] = bool(
                         event.get(EVENT_FEATURE_SPEED_IN_PERCENT)
                     )
+                elif key == "airQuality":
+                    data = json.loads(event.get(EVENT_AIR_QUALITY_JSON, b"{}"))
+                    if isinstance(data, dict) and isinstance(data.get("pollutants"), list):
+                        measurement = data
                 elif key.endswith("Enabled"):
                     remote[key] = bool(event.get(1))
                 else:
@@ -528,7 +535,11 @@ class IQAirApiClient:
         except (IndexError, TypeError, ValueError) as e:
             _LOGGER.debug("Could not read event %s: %r", message.hex(), e)
             return {}
-        return {"remote": remote, "featureSet": feature_set}
+        return {
+            "remote": remote,
+            "featureSet": feature_set,
+            "currentMeasurement": measurement,
+        }
 
 
 async def async_signin(

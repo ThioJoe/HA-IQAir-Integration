@@ -19,6 +19,9 @@ NOTES:
 - **Select Entities**:
     - Choose the Smart Mode Profile (e.g., Quiet, Balanced, Max).
     - Adjust the Display Brightness level.
+- **Sensors**:
+    - Remaining life of each filter, with the estimated days left as an attribute.
+    - PM2.5 and US Air Quality Index, for devices with a particle sensor.
 
 ## Installation
 

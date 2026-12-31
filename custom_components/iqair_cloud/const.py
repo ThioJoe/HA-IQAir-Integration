@@ -93,6 +93,7 @@ EVENT_FIELDS: Final = {
     API_SERVICE_UI2: {
         2: "powerMode",
         3: "fanSpeed",
+        4: "airQuality",
         6: "lightIndicatorEnabled",
         8: "autoModeEnabled",
         9: "autoModeProfile",
@@ -103,6 +104,7 @@ EVENT_FIELDS: Final = {
     API_SERVICE_KLR: {
         2: "powerMode",
         3: "fanSpeed",
+        4: "airQuality",
         6: "lightIndicatorEnabled",
         8: "autoModeEnabled",
         9: "autoModeProfile",
@@ -114,6 +116,7 @@ EVENT_FIELDS: Final = {
 EVENT_FAN_SPEED_PERCENT: Final = 1
 EVENT_FAN_SPEED_LEVEL: Final = 2
 EVENT_FEATURE_SPEED_IN_PERCENT: Final = 9
+EVENT_AIR_QUALITY_JSON: Final = 1
 
 # --- Mappings ---
 LIGHT_LEVEL_MAP: Final = {1: "Low", 2: "Medium", 3: "High"}
